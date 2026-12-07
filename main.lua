@@ -157,8 +157,8 @@ local CONFIG = {
 		BossElevationAngle = 30,
 		BossHeightBoost = 1.5,
 		CastWaitAfterSlot = 0.25,
-		SkillSwitchDelay = 0.12,
-		ScreenClickInterval = 0.12,
+		SkillSwitchDelay = 0.25,
+		ScreenClickInterval = 0.14,
 		DefaultSkillCd = 0.65,
 		ScreenCastDelay = 0.04,
 		MyAttackWindow = 1.6,
@@ -186,9 +186,9 @@ local CONFIG = {
 		Fov = { Min = 30, Max = 500, Default = 150 },
 		Smooth = 0.5,
 		MaxDistance = 1500,
-		CandidateRefresh = 0.25,
+		CandidateRefresh = 0.35,
 	},
-	RefreshInterval = 0.25,
+	RefreshInterval = 0.5,
 	NotifyDuration = 2.5,
 }
 
@@ -437,8 +437,8 @@ local function isProtectedFromFixLag(inst)
 end
 
 local SKY_BLUE = Color3.fromRGB(70, 130, 180)
-local FIXLAG_BATCH = 1500
-local FIXLAG_RESCAN = 5
+local FIXLAG_BATCH = 2000
+local FIXLAG_RESCAN = 8
 local FIXLAG_HIDE = {
 	Sky = true, Clouds = true, Atmosphere = true,
 	SurfaceAppearance = true, MaterialVariant = true,
@@ -944,7 +944,7 @@ end
 local bossCache = { list = {}, at = 0 }
 local function getAllBosses(force)
 	local now = os.clock()
-	if not force and bossCache.list and (now - bossCache.at) < 0.75 then
+	if not force and bossCache.list and (now - bossCache.at) < 2.5 then
 		return bossCache.list
 	end
 	local list, seen = {}, {}
@@ -970,11 +970,13 @@ local function getAllBosses(force)
 			end
 		end
 	end
-	local desc = workspace:GetDescendants()
-	for i = 1, #desc do
-		local d = desc[i]
-		if d:IsA("Model") and not seen[d] and isBossModel(d) then
-			pushModel(d)
+	if force or #list == 0 then
+		local desc = workspace:GetDescendants()
+		for i = 1, #desc do
+			local d = desc[i]
+			if d:IsA("Model") and not seen[d] and isBossModel(d) then
+				pushModel(d)
+			end
 		end
 	end
 	bossCache.list = list
@@ -1106,7 +1108,7 @@ local function refreshNpcList(force)
 	else npcListUiRef.sync(NpcTpSys.pool, NpcTpSys.selectedNpc) end
 end
 
-function NpcTpSys:scanNpcs()
+function NpcTpSys:scanNpcs(deepScan)
 	local found, seenRoots = {}, {}
 	local function tryAdd(inst)
 		if not isValidFunctionalNpc(inst) then return end
@@ -1131,20 +1133,22 @@ function NpcTpSys:scanNpcs()
 		end
 	end
 
-	local desc = workspace:GetDescendants()
-	for i = 1, #desc do
-		local d = desc[i]
-		if d:IsA("Model") then
-			tryAdd(d)
-		elseif d:IsA("ProximityPrompt") or d:IsA("ClickDetector") or d:IsA("Dialog") then
-			local m = d:FindFirstAncestorOfClass("Model")
-			if m and isValidFunctionalNpc(m) then
-				tryAdd(m)
-			else
+	if deepScan or #found == 0 then
+		local desc = workspace:GetDescendants()
+		for i = 1, #desc do
+			local d = desc[i]
+			if d:IsA("Model") then
+				tryAdd(d)
+			elseif d:IsA("ProximityPrompt") or d:IsA("ClickDetector") or d:IsA("Dialog") then
+				local m = d:FindFirstAncestorOfClass("Model")
+				if m and isValidFunctionalNpc(m) then
+					tryAdd(m)
+				else
+					tryAdd(d)
+				end
+			elseif d:IsA("BasePart") or d:IsA("Folder") or d:IsA("Configuration") then
 				tryAdd(d)
 			end
-		elseif d:IsA("BasePart") or d:IsA("Folder") or d:IsA("Configuration") then
-			tryAdd(d)
 		end
 	end
 
@@ -1183,11 +1187,11 @@ end
 
 function NpcTpSys:teleportToSelected()
 	if not self.selectedNpc or not isValidFunctionalNpc(self.selectedNpc) then
-		self:scanNpcs()
+		self:scanNpcs(false)
 	end
 	local npc = self.selectedNpc
 	if not npc or not isValidFunctionalNpc(npc) then
-		self:scanNpcs()
+		self:scanNpcs(true)
 		npc = self.selectedNpc
 	end
 	if not npc or not isValidFunctionalNpc(npc) then
@@ -1235,6 +1239,7 @@ local BossDmgSys = {
 	totalDmg = 0,
 	myAttackUntil = 0,
 	startedAt = os.clock(),
+	lastSample = 0,
 	conn = nil,
 	inputConn = nil,
 }
@@ -1277,6 +1282,9 @@ function BossDmgSys:start()
 		end
 	end)
 	self.conn = RunService.Heartbeat:Connect(function()
+		local now = os.clock()
+		if (now - self.lastSample) < 0.15 then return end
+		self.lastSample = now
 		for _, m in ipairs(getAllBosses(false)) do
 			local hum = m:FindFirstChildOfClass("Humanoid")
 			local root = modelRoot(m)
@@ -1292,13 +1300,13 @@ function BossDmgSys:start()
 						local minReq = entry and entry.minDmgReq or 0
 						local rec = self.records[key]
 						if not rec then
-							rec = { name = disp, minReq = minReq, dmg = 0, maxHp = hum.MaxHealth, hp = curHp, firstAt = os.clock(), lastAt = os.clock() }
+							rec = { name = disp, minReq = minReq, dmg = 0, maxHp = hum.MaxHealth, hp = curHp, firstAt = now, lastAt = now }
 							self.records[key] = rec
 						end
 						rec.dmg += delta
 						rec.maxHp = math.max(rec.maxHp, hum.MaxHealth)
 						rec.hp = curHp
-						rec.lastAt = os.clock()
+						rec.lastAt = now
 						self.totalDmg += delta
 					end
 				elseif prevHp ~= nil and curHp > prevHp then
@@ -1744,7 +1752,7 @@ end
 function BossESP:updateLoop()
 	if not self.enabled then return end
 	local now = os.clock()
-	if now - self.lastScan >= 0.8 then self.lastScan = now; self:syncAll() end
+	if now - self.lastScan >= 2.0 then self.lastScan = now; self:syncAll() end
 	local myHrp = getHRP()
 	for m, e in pairs(self.entries) do
 		if not isValidBoss(m) then
@@ -1769,7 +1777,7 @@ function BossESP:start()
 	table.insert(self.conns, workspace.DescendantAdded:Connect(function(d)
 		if not self.enabled then return end
 		local model = d:IsA("Model") and d or (d.Parent and d.Parent:IsA("Model") and d.Parent or nil)
-		if model and isBossModel(model) then
+		if model and matchAllowedBoss(model.Name) then
 			task.defer(function()
 				if self.enabled and isValidBoss(model) then refreshBossEspFor(model) end
 			end)
@@ -1863,14 +1871,16 @@ local function refreshEspFor(plr)
 	local conns = {}
 	table.insert(conns, hum.HealthChanged:Connect(syncHp))
 	syncHp(hum.Health)
-	ESP.entries[plr] = { highlight = hl, billboard = bb, distLabel = distL, conns = conns }
+	local root = char:FindFirstChild("HumanoidRootPart")
+	ESP.entries[plr] = { highlight = hl, billboard = bb, distLabel = distL, root = root, conns = conns }
 end
 local function espDistanceLoop()
 	if not ESP.enabled then return end
 	local myHrp = getHRP(); if not myHrp then return end
 	for plr, e in pairs(ESP.entries) do
-		if e.distLabel and plr.Character then
-			local root = plr.Character:FindFirstChild("HumanoidRootPart")
+		if e.distLabel then
+			local root = (e.root and e.root.Parent) and e.root or (plr.Character and plr.Character:FindFirstChild("HumanoidRootPart"))
+			e.root = root
 			if root then
 				e.distLabel.Text = string.format("%d", math.floor((root.Position - myHrp.Position).Magnitude))
 			end
@@ -2696,7 +2706,7 @@ local pageNpc = newTab("N", "NPC")
 UI.section(pageNpc, "NPC Chuc Nang")
 npcListUiRef = UI.npcSelectorList(pageNpc, function(npc) NpcTpSys:selectNpc(npc) end)
 UI.button(pageNpc, "Lam moi danh sach NPC", function()
-	NpcTpSys:scanNpcs()
+	NpcTpSys:scanNpcs(true)
 	notify("Da quet lai danh sach NPC (" .. tostring(#NpcTpSys.pool) .. ")")
 end)
 UI.button(pageNpc, "Tele den NPC da chon", function() NpcTpSys:teleportToSelected() end, THEME.Accent)
@@ -2862,20 +2872,19 @@ task.spawn(function()
 	while screenGui and screenGui.Parent do
 		pcall(function()
 			if not screenGui.Parent then attachGui(screenGui) end
-			refreshBountyList(false)
-			if main.Visible and Tabs.current and Tabs.current.page == pageBoss then
-				BossFarmSys:scanBosses(false)
-			else
-				refreshBossList(false)
-			end
-			if main.Visible and Tabs.current and Tabs.current.page == pageNpc then
-				if (os.clock() - NpcTpSys.lastScan) >= 1.5 then
-					NpcTpSys:scanNpcs()
-				else
-					refreshNpcList(false)
+			if main.Visible and Tabs.current then
+				local curPage = Tabs.current.page
+				if curPage == pageBounty then
+					refreshBountyList(false)
+				elseif curPage == pageBoss then
+					BossFarmSys:scanBosses(false)
+				elseif curPage == pageNpc then
+					if (os.clock() - NpcTpSys.lastScan) >= 3.0 then
+						NpcTpSys:scanNpcs(false)
+					else
+						refreshNpcList(false)
+					end
 				end
-			else
-				refreshNpcList(false)
 			end
 			espDistanceLoop()
 			BossESP:updateLoop()
@@ -2921,7 +2930,7 @@ setMenuVisible(true)
 BossDmgSys:start()
 task.defer(function()
 	pcall(function() BountyFarmSys:scanPlayers() end)
-	pcall(function() BossFarmSys:scanBosses(true) end)
-	pcall(function() NpcTpSys:scanNpcs() end)
+	pcall(function() BossFarmSys:scanBosses(false) end)
+	pcall(function() NpcTpSys:scanNpcs(false) end)
 end)
 notify("Utility Hub san sang")
