@@ -120,6 +120,8 @@ local CONFIG = {
 	LoginClick = {
 		AutoOnStart = true,
 		AutoOnDeath = false,
+		AutoInterval = 0.6,
+		MaxAutoSeconds = 120,
 		RespawnDelay = 0.7,
 		UseRatio = true,
 		RatioX = 0.5112, -- 523 / 1023 theo tâm ngắm trên ảnh
@@ -128,7 +130,7 @@ local CONFIG = {
 		Y = 445,
 		StartupDelay = 1.0,
 		HoldTime = 0.05,
-		RepeatCount = 2,
+		RepeatCount = 1,
 		RepeatInterval = 0.25,
 	},
 	WalkSpeed = { Min = 1, Max = 500, Default = 16 },
@@ -289,6 +291,12 @@ local function isAlive()
 	local h = getHumanoid()
 	return h ~= nil and h.Health > 0
 end
+local function isInGameWorld()
+	local c = getCharacter()
+	local h = c and c:FindFirstChildOfClass("Humanoid")
+	local r = c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChildWhichIsA("BasePart"))
+	return c ~= nil and c.Parent ~= nil and h ~= nil and h.Health > 0 and r ~= nil and r.Parent ~= nil
+end
 local function modelRoot(model)
 	if not model then return nil end
 	if model:IsA("BasePart") then return model end
@@ -394,8 +402,12 @@ local LoginClickSys = {
 	holdTime = CONFIG.LoginClick.HoldTime,
 	repeatCount = math.max(1, CONFIG.LoginClick.RepeatCount or 1),
 	repeatInterval = CONFIG.LoginClick.RepeatInterval,
+	autoInterval = CONFIG.LoginClick.AutoInterval or 0.6,
+	maxAutoSeconds = CONFIG.LoginClick.MaxAutoSeconds or 120,
 	autoOnDeath = CONFIG.LoginClick.AutoOnDeath or false,
 	respawnDelay = CONFIG.LoginClick.RespawnDelay or 0.7,
+	loopToken = 0,
+	loopRunning = false,
 	deathConn = nil,
 	charConn = nil,
 	lastStatus = "San sang click dang nhap",
@@ -475,6 +487,58 @@ function LoginClickSys:runOnce(reasonTag)
 	return anyOk
 end
 
+function LoginClickSys:stopAutoLoop(statusText)
+	self.loopToken += 1
+	self.loopRunning = false
+	if statusText then
+		self.lastStatus = statusText
+	end
+end
+
+function LoginClickSys:startAutoLoop(reasonTag, requireNotInGameInitially)
+	self:stopAutoLoop()
+	if requireNotInGameInitially and isInGameWorld() then
+		self.lastStatus = "Da vao game (khong can click)"
+		return false
+	end
+
+	local token = self.loopToken
+	self.loopRunning = true
+	local started = os.clock()
+	local clicks = 0
+	local interval = math.max(0.2, tonumber(self.autoInterval) or 0.6)
+	local maxDur = math.max(5, tonumber(self.maxAutoSeconds) or 120)
+	local prefix = (reasonTag and reasonTag ~= "") and (reasonTag .. ": ") or "Auto click: "
+
+	task.spawn(function()
+		while self.loopToken == token do
+			if isInGameWorld() then
+				self.loopRunning = false
+				self.lastStatus = string.format("%sDa vao game (sau %d lan click)", prefix, clicks)
+				return
+			end
+			if (os.clock() - started) >= maxDur then
+				self.loopRunning = false
+				self.lastStatus = string.format("%sHet thoi gian cho (%ds)", prefix, maxDur)
+				return
+			end
+
+			clicks += 1
+			local px, py = resolveLoginPoint(self)
+			local ok = clickAtScreenPoint(px, py, self.holdTime)
+			if self.loopToken ~= token then return end
+			if ok then
+				self.lastStatus = string.format("%sDang click (%d, %d) lan #%d...", prefix, px, py, clicks)
+			else
+				self.lastStatus = string.format("%sThiet bi khong ho tro click (%d, %d)", prefix, px, py)
+			end
+
+			task.wait(interval)
+		end
+	end)
+	return true
+end
+
 local function hookDeathForLogin(char)
 	if LoginClickSys.deathConn then
 		pcall(function() LoginClickSys.deathConn:Disconnect() end)
@@ -485,10 +549,10 @@ local function hookDeathForLogin(char)
 	if not hum or not LoginClickSys.autoOnDeath then return end
 	LoginClickSys.deathConn = hum.Died:Connect(function()
 		if not LoginClickSys.autoOnDeath then return end
-		LoginClickSys.lastStatus = "Nhan vat da chet - cho vao lai game..."
+		LoginClickSys.lastStatus = "Nhan vat da chet - bat dau click lien tuc cho vao lai..."
 		task.delay(LoginClickSys.respawnDelay, function()
 			if LoginClickSys.autoOnDeath then
-				LoginClickSys:runOnce("Auto sau chet")
+				LoginClickSys:startAutoLoop("Sau chet", false)
 			end
 		end)
 	end)
@@ -506,7 +570,6 @@ function LoginClickSys:setAutoOnDeath(enabled, silent)
 	end
 
 	if self.autoOnDeath then
-		self.lastStatus = "Auto dang nhap khi chet: BAT"
 		if getCharacter() then
 			task.spawn(hookDeathForLogin, getCharacter())
 		end
@@ -515,13 +578,18 @@ function LoginClickSys:setAutoOnDeath(enabled, silent)
 			task.spawn(hookDeathForLogin, char)
 			task.delay(self.respawnDelay, function()
 				if self.autoOnDeath then
-					self:runOnce("Auto hoi sinh")
+					self:startAutoLoop("Hoi sinh", true)
 				end
 			end)
 		end)
+		if not isInGameWorld() then
+			self:startAutoLoop("Auto dang nhap", false)
+		else
+			self.lastStatus = "Auto dang nhap khi chet: BAT (san sang)"
+		end
 		if not silent then notify("Auto dang nhap khi chet: BAT") end
 	else
-		self.lastStatus = "Auto dang nhap khi chet: TAT"
+		self:stopAutoLoop("Auto dang nhap khi chet: TAT")
 		if not silent then notify("Auto dang nhap khi chet: TAT") end
 	end
 end
@@ -3096,7 +3164,7 @@ task.defer(function()
 		if CONFIG.LoginClick.StartupDelay and CONFIG.LoginClick.StartupDelay > 0 then
 			task.wait(CONFIG.LoginClick.StartupDelay)
 		end
-		pcall(function() LoginClickSys:runOnce("Khoi dong") end)
+		pcall(function() LoginClickSys:startAutoLoop("Khoi dong", true) end)
 	end
 	pcall(function() BountyFarmSys:scanPlayers() end)
 	pcall(function() BossFarmSys:scanBosses(true) end)
