@@ -119,18 +119,16 @@ local CONFIG = {
 	BlockKey = Enum.KeyCode.F,
 	LoginClick = {
 		AutoOnStart = true,
-		AutoOnDeath = true,
-		AutoInterval = 0.5,
-		SmartButtonDetect = true,
-		LoginKeywords = {
-			"play", "start", "join", "spawn", "login", "log in", "enter",
-			"continue", "deploy", "ready", "vao game", "choi", "bat dau",
-		},
+		AutoOnDeath = false,
+		AutoInterval = 0.6,
+		MaxAutoSeconds = 120,
+		RespawnDelay = 0.7,
 		UseRatio = true,
 		RatioX = 0.5112, -- 523 / 1023 theo tâm ngắm trên ảnh
 		RatioY = 0.6186, -- 292 / 472 theo tâm ngắm trên ảnh
 		X = 654,
 		Y = 445,
+		StartupDelay = 1.0,
 		HoldTime = 0.05,
 		RepeatCount = 1,
 		RepeatInterval = 0.25,
@@ -393,7 +391,7 @@ local function notify(message, isError)
 end
 
 -- ============================================================
--- AUTO CLICK ĐĂNG NHẬP LIÊN TỤC (TỰ DÒ NÚT + FALLBACK TÂM NGẮM)
+-- AUTO CLICK ĐĂNG NHẬP (THEO TÂM NGẮM ẢNH: rx=0.5112, ry=0.6186)
 -- ============================================================
 local LoginClickSys = {
 	useRatio = CONFIG.LoginClick.UseRatio,
@@ -404,86 +402,26 @@ local LoginClickSys = {
 	holdTime = CONFIG.LoginClick.HoldTime,
 	repeatCount = math.max(1, CONFIG.LoginClick.RepeatCount or 1),
 	repeatInterval = CONFIG.LoginClick.RepeatInterval,
-	autoInterval = math.max(0.2, tonumber(CONFIG.LoginClick.AutoInterval) or 0.5),
-	smartButtonDetect = CONFIG.LoginClick.SmartButtonDetect ~= false,
-	autoOnStart = CONFIG.LoginClick.AutoOnStart ~= false,
-	autoOnDeath = CONFIG.LoginClick.AutoOnDeath ~= false,
+	autoInterval = CONFIG.LoginClick.AutoInterval or 0.6,
+	maxAutoSeconds = CONFIG.LoginClick.MaxAutoSeconds or 120,
+	autoOnDeath = CONFIG.LoginClick.AutoOnDeath or false,
+	respawnDelay = CONFIG.LoginClick.RespawnDelay or 0.7,
 	loopToken = 0,
 	loopRunning = false,
 	deathConn = nil,
 	charConn = nil,
-	lastStatus = "Dang tu dong cho vao game...",
+	lastStatus = "San sang click dang nhap",
 }
 
-local function isGuiObjVisible(obj)
-	local cur = obj
-	while cur and cur ~= game do
-		if cur:IsA("ScreenGui") and not cur.Enabled then
-			return false
-		end
-		if cur:IsA("GuiObject") then
-			if not cur.Visible or cur.AbsoluteSize.X < 12 or cur.AbsoluteSize.Y < 10 then
-				return false
-			end
-		end
-		cur = cur.Parent
-	end
-	return true
-end
-
-local function findLoginPromptButton()
-	if not LoginClickSys.smartButtonDetect then return nil end
-	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-	if not pg then return nil end
-
-	local bestBtn = nil
-	local bestScore = 0
-	for _, d in ipairs(pg:GetDescendants()) do
-		if d:IsA("GuiButton") and isGuiObjVisible(d) then
-			if d:FindFirstAncestor(CONFIG.GuiName) then
-				continue
-			end
-			local bag = string.lower(tostring(d.Name or ""))
-			if d:IsA("TextButton") then
-				bag = bag .. " " .. string.lower(tostring(d.Text or ""))
-			end
-			for _, lbl in ipairs(d:GetDescendants()) do
-				if lbl:IsA("TextLabel") and lbl.Visible then
-					bag = bag .. " " .. string.lower(tostring(lbl.Text or ""))
-				end
-			end
-
-			local score = 0
-			for _, kw in ipairs(CONFIG.LoginClick.LoginKeywords) do
-				if bag:find(kw, 1, true) then
-					score += 10
-				end
-			end
-			if score > 0 then
-				local center = d.AbsolutePosition + (d.AbsoluteSize * 0.5)
-				if center.X > 0 and center.Y > 0 and score > bestScore then
-					bestScore = score
-					bestBtn = { x = math.floor(center.X + 0.5), y = math.floor(center.Y + 0.5), label = tostring(d.Name) }
-				end
-			end
-		end
-	end
-	return bestBtn
-end
-
 local function resolveLoginPoint(self)
-	local prompt = findLoginPromptButton()
-	if prompt then
-		return prompt.x, prompt.y, "Nut:" .. prompt.label
-	end
 	if self.useRatio then
 		local cam = workspace.CurrentCamera
 		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
 		local px = math.floor(vp.X * (tonumber(self.ratioX) or 0.5112) + 0.5)
 		local py = math.floor(vp.Y * (tonumber(self.ratioY) or 0.6186) + 0.5)
-		return px, py, "Tam ngam"
+		return px, py
 	end
-	return tonumber(self.x) or CONFIG.LoginClick.X, tonumber(self.y) or CONFIG.LoginClick.Y, "Toa do"
+	return tonumber(self.x) or CONFIG.LoginClick.X, tonumber(self.y) or CONFIG.LoginClick.Y
 end
 
 local function clickAtScreenPoint(x, y, holdTime)
@@ -526,13 +464,6 @@ local function clickAtScreenPoint(x, y, holdTime)
 	return sent
 end
 
-local function needsLoginAction()
-	if findLoginPromptButton() ~= nil then
-		return true
-	end
-	return not isInGameWorld()
-end
-
 function LoginClickSys:runOnce(reasonTag)
 	local count = math.max(1, math.floor(tonumber(self.repeatCount) or 1))
 	local interval = math.max(0.05, tonumber(self.repeatInterval) or 0.25)
@@ -540,11 +471,11 @@ function LoginClickSys:runOnce(reasonTag)
 	local prefix = (reasonTag and reasonTag ~= "") and (reasonTag .. " - ") or ""
 
 	for i = 1, count do
-		local px, py, modeTag = resolveLoginPoint(self)
+		local px, py = resolveLoginPoint(self)
 		local ok = clickAtScreenPoint(px, py, self.holdTime)
 		if ok then
 			anyOk = true
-			self.lastStatus = string.format("%sClick [%s] (%d, %d) [%d/%d]", prefix, modeTag, px, py, i, count)
+			self.lastStatus = string.format("%sDa click tai (%d, %d) [%d/%d]", prefix, px, py, i, count)
 		else
 			self.lastStatus = string.format("%sKhong ho tro click tai (%d, %d)", prefix, px, py)
 		end
@@ -564,37 +495,45 @@ function LoginClickSys:stopAutoLoop(statusText)
 	end
 end
 
-function LoginClickSys:isAnyAutoEnabled()
-	return self.autoOnStart or self.autoOnDeath
-end
-
-function LoginClickSys:startAutoLoop(reasonTag)
+function LoginClickSys:startAutoLoop(reasonTag, requireNotInGameInitially)
 	self:stopAutoLoop()
+	if requireNotInGameInitially and isInGameWorld() then
+		self.lastStatus = "Da vao game (khong can click)"
+		return false
+	end
+
 	local token = self.loopToken
 	self.loopRunning = true
+	local started = os.clock()
 	local clicks = 0
-	local interval = math.max(0.2, tonumber(self.autoInterval) or 0.5)
+	local interval = math.max(0.2, tonumber(self.autoInterval) or 0.6)
+	local maxDur = math.max(5, tonumber(self.maxAutoSeconds) or 120)
 	local prefix = (reasonTag and reasonTag ~= "") and (reasonTag .. ": ") or "Auto click: "
 
 	task.spawn(function()
-		while self.loopToken == token and self:isAnyAutoEnabled() do
-			if needsLoginAction() then
-				clicks += 1
-				local px, py, modeTag = resolveLoginPoint(self)
-				local ok = clickAtScreenPoint(px, py, self.holdTime)
-				if self.loopToken ~= token then return end
-				if ok then
-					self.lastStatus = string.format("%sDang click [%s] (%d, %d) lan #%d...", prefix, modeTag, px, py, clicks)
-				else
-					self.lastStatus = string.format("%sThiet bi khong ho tro click (%d, %d)", prefix, px, py)
-				end
-			else
-				self.lastStatus = string.format("Da vao game (tong %d lan click) - dang tu dong theo doi", clicks)
+		while self.loopToken == token do
+			if isInGameWorld() then
+				self.loopRunning = false
+				self.lastStatus = string.format("%sDa vao game (sau %d lan click)", prefix, clicks)
+				return
 			end
+			if (os.clock() - started) >= maxDur then
+				self.loopRunning = false
+				self.lastStatus = string.format("%sHet thoi gian cho (%ds)", prefix, maxDur)
+				return
+			end
+
+			clicks += 1
+			local px, py = resolveLoginPoint(self)
+			local ok = clickAtScreenPoint(px, py, self.holdTime)
+			if self.loopToken ~= token then return end
+			if ok then
+				self.lastStatus = string.format("%sDang click (%d, %d) lan #%d...", prefix, px, py, clicks)
+			else
+				self.lastStatus = string.format("%sThiet bi khong ho tro click (%d, %d)", prefix, px, py)
+			end
+
 			task.wait(interval)
-		end
-		if self.loopToken == token then
-			self.loopRunning = false
 		end
 	end)
 	return true
@@ -606,23 +545,17 @@ local function hookDeathForLogin(char)
 		LoginClickSys.deathConn = nil
 	end
 	if not char or not LoginClickSys.autoOnDeath then return end
-	local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 10)
+	local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
 	if not hum or not LoginClickSys.autoOnDeath then return end
 	LoginClickSys.deathConn = hum.Died:Connect(function()
 		if not LoginClickSys.autoOnDeath then return end
-		LoginClickSys.lastStatus = "Nhan vat chet - tu dong bam lien tuc cho vao lai..."
-		LoginClickSys:startAutoLoop("Sau chet")
+		LoginClickSys.lastStatus = "Nhan vat da chet - bat dau click lien tuc cho vao lai..."
+		task.delay(LoginClickSys.respawnDelay, function()
+			if LoginClickSys.autoOnDeath then
+				LoginClickSys:startAutoLoop("Sau chet", false)
+			end
+		end)
 	end)
-end
-
-function LoginClickSys:syncAutoState(reasonTag)
-	if self:isAnyAutoEnabled() then
-		if not self.loopRunning then
-			self:startAutoLoop(reasonTag or "Auto")
-		end
-	else
-		self:stopAutoLoop("Auto dang nhap: TAT")
-	end
 end
 
 function LoginClickSys:setAutoOnDeath(enabled, silent)
@@ -643,12 +576,20 @@ function LoginClickSys:setAutoOnDeath(enabled, silent)
 		self.charConn = LocalPlayer.CharacterAdded:Connect(function(char)
 			if not self.autoOnDeath then return end
 			task.spawn(hookDeathForLogin, char)
-			self:startAutoLoop("Hoi sinh")
+			task.delay(self.respawnDelay, function()
+				if self.autoOnDeath then
+					self:startAutoLoop("Hoi sinh", true)
+				end
+			end)
 		end)
-		self:syncAutoState("Auto khi chet")
+		if not isInGameWorld() then
+			self:startAutoLoop("Auto dang nhap", false)
+		else
+			self.lastStatus = "Auto dang nhap khi chet: BAT (san sang)"
+		end
 		if not silent then notify("Auto dang nhap khi chet: BAT") end
 	else
-		self:syncAutoState("Auto dang nhap")
+		self:stopAutoLoop("Auto dang nhap khi chet: TAT")
 		if not silent then notify("Auto dang nhap khi chet: TAT") end
 	end
 end
@@ -3199,10 +3140,7 @@ task.spawn(function()
 end)
 
 screenGui.Destroying:Connect(function()
-	pcall(function()
-		LoginClickSys.autoOnStart = false
-		LoginClickSys:setAutoOnDeath(false, true)
-	end)
+	pcall(function() LoginClickSys:setAutoOnDeath(false, true) end)
 	for _, c in ipairs(GlobalConns) do c:Disconnect() end
 	pcall(function() BountyFarmSys:stop(false) end)
 	pcall(function() BossFarmSys:stop(false) end)
@@ -3222,18 +3160,11 @@ if Tabs.list[1] then selectTab(Tabs.list[1]) end
 setMenuVisible(true)
 BossDmgSys:start()
 task.defer(function()
-	if LoginClickSys:isAnyAutoEnabled() then
-		if LoginClickSys.autoOnDeath and getCharacter() then
-			task.spawn(hookDeathForLogin, getCharacter())
+	if CONFIG.LoginClick.AutoOnStart then
+		if CONFIG.LoginClick.StartupDelay and CONFIG.LoginClick.StartupDelay > 0 then
+			task.wait(CONFIG.LoginClick.StartupDelay)
 		end
-		if LoginClickSys.autoOnDeath then
-			LoginClickSys.charConn = LocalPlayer.CharacterAdded:Connect(function(char)
-				if not LoginClickSys.autoOnDeath then return end
-				task.spawn(hookDeathForLogin, char)
-				LoginClickSys:startAutoLoop("Hoi sinh")
-			end)
-		end
-		pcall(function() LoginClickSys:startAutoLoop("Tu dong") end)
+		pcall(function() LoginClickSys:startAutoLoop("Khoi dong", true) end)
 	end
 	pcall(function() BountyFarmSys:scanPlayers() end)
 	pcall(function() BossFarmSys:scanBosses(true) end)
