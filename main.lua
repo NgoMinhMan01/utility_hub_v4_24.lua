@@ -119,8 +119,11 @@ local CONFIG = {
 	BlockKey = Enum.KeyCode.F,
 	LoginClick = {
 		AutoOnStart = true,
-		X = 770,
-		Y = 555, -- Cao hơn mốc 575 một chút (giảm 20px theo trục Y)
+		UseRatio = true,
+		RatioX = 0.5112, -- 523 / 1023 theo tâm ngắm trên ảnh
+		RatioY = 0.6186, -- 292 / 472 theo tâm ngắm trên ảnh
+		X = 654,
+		Y = 445,
 		StartupDelay = 1.0,
 		HoldTime = 0.05,
 		RepeatCount = 1,
@@ -378,16 +381,30 @@ local function notify(message, isError)
 end
 
 -- ============================================================
--- AUTO CLICK ĐĂNG NHẬP (TỌA ĐỘ CAO HƠN MỐC 575 MỘT CHÚT: 555)
+-- AUTO CLICK ĐĂNG NHẬP (THEO TÂM NGẮM ẢNH: rx=0.5112, ry=0.6186)
 -- ============================================================
 local LoginClickSys = {
+	useRatio = CONFIG.LoginClick.UseRatio,
+	ratioX = CONFIG.LoginClick.RatioX,
+	ratioY = CONFIG.LoginClick.RatioY,
 	x = CONFIG.LoginClick.X,
 	y = CONFIG.LoginClick.Y,
 	holdTime = CONFIG.LoginClick.HoldTime,
 	repeatCount = CONFIG.LoginClick.RepeatCount,
 	repeatInterval = CONFIG.LoginClick.RepeatInterval,
-	lastStatus = string.format("San sang (%d, %d)", CONFIG.LoginClick.X, CONFIG.LoginClick.Y),
+	lastStatus = "San sang click dang nhap",
 }
+
+local function resolveLoginPoint(self)
+	if self.useRatio then
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		local px = math.floor(vp.X * (tonumber(self.ratioX) or 0.5112) + 0.5)
+		local py = math.floor(vp.Y * (tonumber(self.ratioY) or 0.6186) + 0.5)
+		return px, py
+	end
+	return tonumber(self.x) or CONFIG.LoginClick.X, tonumber(self.y) or CONFIG.LoginClick.Y
+end
 
 local function clickAtScreenPoint(x, y, holdTime)
 	local px = tonumber(x) or CONFIG.LoginClick.X
@@ -436,12 +453,13 @@ function LoginClickSys:runOnce()
 	local anyOk = false
 
 	for i = 1, count do
-		local ok = clickAtScreenPoint(self.x, self.y, self.holdTime)
+		local px, py = resolveLoginPoint(self)
+		local ok = clickAtScreenPoint(px, py, self.holdTime)
 		if ok then
 			anyOk = true
-			self.lastStatus = string.format("Da click dang nhap tai (%d, %d) [%d/%d]", self.x, self.y, i, count)
+			self.lastStatus = string.format("Da click tai (%d, %d) [%d/%d]", px, py, i, count)
 		else
-			self.lastStatus = string.format("Khong ho tro click tai (%d, %d)", self.x, self.y)
+			self.lastStatus = string.format("Khong ho tro click tai (%d, %d)", px, py)
 		end
 		if i < count then
 			task.wait(interval)
@@ -2851,8 +2869,8 @@ end)
 local setMenuVisible
 local pageSet = newTab("S", "Cai dat")
 UI.section(pageSet, "Dang nhap")
-UI.note(pageSet, string.format("Toa do click dang nhap mac dinh: (%d, %d) - cao hon moc (770, 575).", CONFIG.LoginClick.X, CONFIG.LoginClick.Y))
-UI.button(pageSet, "Click dang nhap ngay (770, 555)", function()
+UI.note(pageSet, string.format("Ty le tam ngam: rx=%.4f, ry=%.4f (tu quy doi theo ViewportSize).", CONFIG.LoginClick.RatioX, CONFIG.LoginClick.RatioY))
+UI.button(pageSet, "Click dang nhap ngay (theo tam ngam)", function()
 	local ok = LoginClickSys:runOnce()
 	notify(LoginClickSys.lastStatus, not ok)
 end, THEME.Accent)
