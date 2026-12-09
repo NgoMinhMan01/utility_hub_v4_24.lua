@@ -122,13 +122,14 @@ local CONFIG = {
 		AutoOnDeath = false,
 		AutoInterval = 0.45,
 		EnterConfirmDelay = 1.2,
+		MaxClicksPerSession = 25,
 		LoginKeywords = {
 			"play", "start", "join", "spawn", "login", "log in", "enter",
 			"continue", "deploy", "ready", "vao game", "choi", "bat dau",
 		},
 		UseRatio = true,
-		RatioX = 523 / 1023, -- ~0.5112 theo tam ngam tren anh (1023x472)
-		RatioY = 292 / 472,  -- ~0.6186 theo tam ngam tren anh (1023x472)
+		RatioX = 523 / 1023,
+		RatioY = 292 / 472,
 		X = 523,
 		Y = 292,
 		HoldTime = 0.05,
@@ -393,7 +394,7 @@ local function notify(message, isError)
 end
 
 -- ============================================================
--- AUTO CLICK ĐĂNG NHẬP KHI CHẾT (CHẠY TỚI KHI VÀO GAME RỒI NGỪNG)
+-- AUTO CLICK ĐĂNG NHẬP KHI CHẾT (NGỪNG KHI VÀO GAME, CHẠY LẠI KHI CHẾT)
 -- ============================================================
 local LoginClickSys = {
 	useRatio = CONFIG.LoginClick.UseRatio,
@@ -404,16 +405,35 @@ local LoginClickSys = {
 	holdTime = CONFIG.LoginClick.HoldTime,
 	repeatCount = math.max(1, CONFIG.LoginClick.RepeatCount or 1),
 	repeatInterval = CONFIG.LoginClick.RepeatInterval,
-	autoInterval = math.max(0.2, tonumber(CONFIG.LoginClick.AutoInterval) or 0.45),
-	enterConfirmDelay = math.max(0.5, tonumber(CONFIG.LoginClick.EnterConfirmDelay) or 1.2),
+	autoInterval = math.max(0.25, tonumber(CONFIG.LoginClick.AutoInterval) or 0.45),
+	enterConfirmDelay = math.max(0.8, tonumber(CONFIG.LoginClick.EnterConfirmDelay) or 1.2),
 	autoOnDeath = false,
-	waitingForDeath = false,
+	state = "OFF", -- "OFF" | "CLICKING" | "IN_GAME_PAUSED"
 	loopToken = 0,
-	loopRunning = false,
 	deathConn = nil,
 	charConn = nil,
+	descConn = nil,
 	lastStatus = "TAT (bat de tu dong dang nhap khi chet)",
 }
+
+local function hasAliveCharacterInWorld()
+	local char = LocalPlayer and LocalPlayer.Character
+	if not char or not char.Parent or not char:IsDescendantOf(workspace) then
+		return false
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local hrp = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
+	if not hum or not hrp or not hrp.Parent then
+		return false
+	end
+	if (tonumber(hum.Health) or 0) <= 0 then
+		return false
+	end
+	if hrp.Position.Y < -200 or hrp.Position.Y > 5000 then
+		return false
+	end
+	return true
+end
 
 local function isGuiObjVisible(obj)
 	local cur = obj
@@ -422,7 +442,10 @@ local function isGuiObjVisible(obj)
 			return false
 		end
 		if cur:IsA("GuiObject") then
-			if not cur.Visible or cur.AbsoluteSize.X < 12 or cur.AbsoluteSize.Y < 10 then
+			if not cur.Visible or cur.AbsoluteSize.X < 24 or cur.AbsoluteSize.Y < 18 then
+				return false
+			end
+			if (tonumber(cur.BackgroundTransparency) or 0) >= 0.98 and cur:IsA("TextButton") and tostring(cur.Text or "") == "" then
 				return false
 			end
 		end
@@ -432,6 +455,9 @@ local function isGuiObjVisible(obj)
 end
 
 local function hasVisibleLoginOverlay()
+	if hasAliveCharacterInWorld() then
+		return false
+	end
 	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	if not pg then return false end
 	for _, d in ipairs(pg:GetDescendants()) do
@@ -441,7 +467,7 @@ local function hasVisibleLoginOverlay()
 				bag = bag .. " " .. string.lower(tostring(d.Text or ""))
 			end
 			for _, lbl in ipairs(d:GetDescendants()) do
-				if lbl:IsA("TextLabel") and lbl.Visible then
+				if lbl:IsA("TextLabel") and isGuiObjVisible(lbl) then
 					bag = bag .. " " .. string.lower(tostring(lbl.Text or ""))
 				end
 			end
@@ -456,10 +482,10 @@ local function hasVisibleLoginOverlay()
 end
 
 local function needsLoginAction()
-	if hasVisibleLoginOverlay() then
-		return true
+	if hasAliveCharacterInWorld() then
+		return false
 	end
-	return not isInGameWorld()
+	return hasVisibleLoginOverlay() or not hasAliveCharacterInWorld()
 end
 
 local function resolveLoginPoint(self)
@@ -536,70 +562,102 @@ function LoginClickSys:runOnce(reasonTag)
 	return anyOk
 end
 
-function LoginClickSys:stopAutoLoop(statusText)
+function LoginClickSys:stopClickLoop(statusText)
 	self.loopToken += 1
-	self.loopRunning = false
 	if statusText then
 		self.lastStatus = statusText
 	end
 end
 
-function LoginClickSys:startLoginUntilInGame(reasonTag)
+function LoginClickSys:enterClickingPhase(reasonTag)
 	if not self.autoOnDeath then return end
-	self:stopAutoLoop()
-	self.waitingForDeath = false
+	self:stopClickLoop()
+	self.state = "CLICKING"
 	local token = self.loopToken
-	self.loopRunning = true
 	local clicks = 0
-	local inGameStreak = 0
-	local requiredStreak = math.max(2, math.ceil(self.enterConfirmDelay / self.autoInterval))
+	local maxClicks = math.max(1, tonumber(CONFIG.LoginClick.MaxClicksPerSession) or 25)
+	local stableTicks = 0
+	local requiredTicks = math.max(2, math.ceil(self.enterConfirmDelay / self.autoInterval))
 	local prefix = (reasonTag and reasonTag ~= "") and (reasonTag .. ": ") or "Auto dang nhap: "
 
 	task.spawn(function()
-		while self.loopToken == token and self.autoOnDeath do
-			if needsLoginAction() then
-				inGameStreak = 0
+		while self.loopToken == token and self.autoOnDeath and self.state == "CLICKING" do
+			if hasAliveCharacterInWorld() and not hasVisibleLoginOverlay() then
+				stableTicks += 1
+				if stableTicks >= requiredTicks then
+					self.state = "IN_GAME_PAUSED"
+					self.lastStatus = string.format("Da vao game (%d click) - NGUNG CLICK, cho NV chet", clicks)
+					return
+				else
+					self.lastStatus = string.format("%sDa thay NV, xac nhan vao game (%d/%d)...", prefix, stableTicks, requiredTicks)
+				end
+			elseif clicks >= maxClicks then
+				self.state = "IN_GAME_PAUSED"
+				self.lastStatus = string.format("Da du %d lan click/dot - NGUNG CLICK, cho NV chet", maxClicks)
+				return
+			else
+				stableTicks = 0
 				clicks += 1
 				local px, py, modeTag = resolveLoginPoint(self)
 				local ok = clickAtScreenPoint(px, py, self.holdTime)
-				if self.loopToken ~= token or not self.autoOnDeath then return end
+				if self.loopToken ~= token or not self.autoOnDeath or self.state ~= "CLICKING" then
+					return
+				end
 				if ok then
-					self.lastStatus = string.format("%sClick [%s] (%d, %d) lan #%d - cho vao game...", prefix, modeTag, px, py, clicks)
+					self.lastStatus = string.format("%sClick [%s] (%d, %d) #%d/%d", prefix, modeTag, px, py, clicks, maxClicks)
 				else
 					self.lastStatus = string.format("%sKhong ho tro click tai (%d, %d)", prefix, px, py)
-				end
-			else
-				inGameStreak += 1
-				if inGameStreak >= requiredStreak then
-					self.waitingForDeath = true
-					self.lastStatus = string.format("Da vao game (sau %d lan click) - tam ngung, cho NV chet", clicks)
-					self.loopRunning = false
-					return
-				else
-					self.lastStatus = string.format("%sDang xac nhan da vao game...", prefix)
 				end
 			end
 			task.wait(self.autoInterval)
 		end
-		if self.loopToken == token then
-			self.loopRunning = false
-		end
 	end)
 end
 
-local function hookDeathForLogin(char)
+local function onCharacterDied()
+	if not LoginClickSys.autoOnDeath then return end
+	LoginClickSys:enterClickingPhase("NV chet")
+end
+
+local function bindHumanoidDeath(hum)
 	if LoginClickSys.deathConn then
 		pcall(function() LoginClickSys.deathConn:Disconnect() end)
 		LoginClickSys.deathConn = nil
 	end
-	if not char or not LoginClickSys.autoOnDeath then return end
-	local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 10)
 	if not hum or not LoginClickSys.autoOnDeath then return end
-	LoginClickSys.deathConn = hum.Died:Connect(function()
-		if not LoginClickSys.autoOnDeath then return end
-		LoginClickSys.waitingForDeath = false
-		LoginClickSys:startLoginUntilInGame("NV chet")
+	if (tonumber(hum.Health) or 0) <= 0 then
+		onCharacterDied()
+		return
+	end
+	LoginClickSys.deathConn = hum.Died:Connect(onCharacterDied)
+end
+
+local function hookCharacterDeath(char)
+	if LoginClickSys.descConn then
+		pcall(function() LoginClickSys.descConn:Disconnect() end)
+		LoginClickSys.descConn = nil
+	end
+	if not char or not LoginClickSys.autoOnDeath then return end
+
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		bindHumanoidDeath(hum)
+	end
+
+	LoginClickSys.descConn = char.DescendantAdded:Connect(function(d)
+		if d:IsA("Humanoid") and LoginClickSys.autoOnDeath then
+			bindHumanoidDeath(d)
+		end
 	end)
+
+	if not hum then
+		task.spawn(function()
+			local found = char:WaitForChild("Humanoid", 10)
+			if found and found:IsA("Humanoid") and LoginClickSys.autoOnDeath and LocalPlayer.Character == char then
+				bindHumanoidDeath(found)
+			end
+		end)
+	end
 end
 
 function LoginClickSys:setAutoOnDeath(enabled, silent)
@@ -612,28 +670,33 @@ function LoginClickSys:setAutoOnDeath(enabled, silent)
 		pcall(function() self.charConn:Disconnect() end)
 		self.charConn = nil
 	end
+	if self.descConn then
+		pcall(function() self.descConn:Disconnect() end)
+		self.descConn = nil
+	end
 
 	if self.autoOnDeath then
-		if getCharacter() then
-			task.spawn(hookDeathForLogin, getCharacter())
+		if LocalPlayer.Character then
+			hookCharacterDeath(LocalPlayer.Character)
 		end
 		self.charConn = LocalPlayer.CharacterAdded:Connect(function(char)
 			if not self.autoOnDeath then return end
-			task.spawn(hookDeathForLogin, char)
-			if needsLoginAction() and not self.loopRunning then
-				self:startLoginUntilInGame("Hoi sinh")
+			hookCharacterDeath(char)
+			if needsLoginAction() then
+				self:enterClickingPhase("Hoi sinh")
 			end
 		end)
+
 		if needsLoginAction() then
-			self:startLoginUntilInGame("Da bat")
+			self:enterClickingPhase("Da bat")
 		else
-			self.waitingForDeath = true
-			self.lastStatus = "Da bat - dang o trong game, tam ngung cho NV chet"
+			self.state = "IN_GAME_PAUSED"
+			self.lastStatus = "Dang o trong game - NGUNG CLICK, cho NV chet"
 		end
 		if not silent then notify("Auto dang nhap khi chet: BAT") end
 	else
-		self.waitingForDeath = false
-		self:stopAutoLoop("Auto dang nhap khi chet: TAT")
+		self.state = "OFF"
+		self:stopClickLoop("Auto dang nhap khi chet: TAT")
 		if not silent then notify("Auto dang nhap khi chet: TAT") end
 	end
 end
@@ -3046,6 +3109,11 @@ UI.button(pageSet, "Click dang nhap ngay (theo tam ngam)", function()
 	local ok = LoginClickSys:runOnce("Thu cong")
 	notify(LoginClickSys.lastStatus, not ok)
 end, THEME.Accent)
+UI.button(pageSet, "Dung vong lap auto dang nhap", function()
+	LoginClickSys.state = "IN_GAME_PAUSED"
+	LoginClickSys:stopClickLoop("Da dung vong lap thu cong - cho NV chet")
+	notify("Da dung vong lap auto dang nhap")
+end)
 local loginStatus = UI.status(pageSet)
 loginStatus.Text = "Trang thai: " .. LoginClickSys.lastStatus
 
