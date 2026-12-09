@@ -5,8 +5,8 @@ local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local Lighting = game:GetService("Lighting")
 local MaterialService = game:GetService("MaterialService")
-local TeleportService = game:GetService("TeleportService")
 local GuiService = game:GetService("GuiService")
+local TeleportService = game:GetService("TeleportService")
 
 local VirtualInputMgr = nil
 pcall(function()
@@ -191,8 +191,8 @@ local CONFIG = {
 		CandidateRefresh = 0.25,
 	},
 	PlayKeywords = {
-		"play", "spawn", "enter", "join", "start", "deploy", "respawn", "continue",
-		"vao game", "choi", "hoi sinh", "bat dau",
+		"play", "start", "spawn", "respawn", "enter", "join", "deploy",
+		"continue", "battle", "fight", "vao", "choi", "bat dau", "hoi sinh", "tiep tuc",
 	},
 	RefreshInterval = 0.25,
 	NotifyDuration = 2.5,
@@ -2040,9 +2040,24 @@ local AutoRejoinSys = {
 	status = "Tat",
 }
 
+local function isGuiActuallyVisible(guiObj)
+	local cur = guiObj
+	while cur do
+		if cur:IsA("ScreenGui") then
+			if not cur.Enabled then return false end
+			break
+		elseif cur:IsA("GuiObject") then
+			if not cur.Visible then return false end
+		end
+		cur = cur.Parent
+	end
+	return true
+end
+
 local function isPlayButton(btn, ignoreGui)
-	if not btn or not btn:IsA("GuiButton") or not btn.Visible then return false end
+	if not btn or not btn:IsA("GuiButton") or not isGuiActuallyVisible(btn) then return false end
 	if ignoreGui and btn:IsDescendantOf(ignoreGui) then return false end
+	if btn.AbsoluteSize.X <= 2 or btn.AbsoluteSize.Y <= 2 then return false end
 	local txt = ""
 	if btn:IsA("TextButton") then
 		txt = string.lower(btn.Text or "")
@@ -2056,6 +2071,16 @@ local function isPlayButton(btn, ignoreGui)
 	return false
 end
 
+local function getButtonClickScreenPos(btn)
+	local center = btn.AbsolutePosition + (btn.AbsoluteSize * 0.5)
+	local sg = btn:FindFirstAncestorOfClass("ScreenGui")
+	if not sg or not sg.IgnoreGuiInset then
+		local insetTopLeft = GuiService:GetGuiInset()
+		center = center + insetTopLeft
+	end
+	return center
+end
+
 local function fireGuiButton(btn)
 	if not btn or not btn.Parent then return end
 	pcall(function()
@@ -2065,7 +2090,7 @@ local function fireGuiButton(btn)
 		end
 	end)
 	if VirtualInputMgr then
-		local pos = btn.AbsolutePosition + (btn.AbsoluteSize * 0.5)
+		local pos = getButtonClickScreenPos(btn)
 		pcall(function()
 			VirtualInputMgr:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
 			VirtualInputMgr:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
@@ -2921,20 +2946,31 @@ end)
 
 local setMenuVisible
 local pageSet = newTab("S", "Cai dat")
-UI.section(pageSet, "Dang nhap / Vao lai khi chet")
-UI.toggle(pageSet, "Tu vao lai khi chet", false, function(on)
+UI.section(pageSet, "Auto Login / Respawn & Rejoin")
+UI.toggle(pageSet, "Auto Login / Respawn khi chet", false, function(on)
 	if on then
 		AutoRejoinSys:start(screenGui)
-		notify("Tu vao lai khi chet: BAT")
+		notify("Auto Login / Respawn: BAT")
 	else
 		AutoRejoinSys:stop()
-		notify("Tu vao lai khi chet: TAT")
+		notify("Auto Login / Respawn: TAT")
 	end
 end)
-UI.toggle(pageSet, "Rejoin server neu bi vang/loi", false, function(on)
+UI.toggle(pageSet, "Auto Rejoin khi bi Kick / Mat ket noi", false, function(on)
 	AutoRejoinSys.rejoinOnKick = on
+	notify("Auto Rejoin Kick: " .. (on and "BAT" or "TAT"))
 end)
-local autoLoginStatus = UI.status(pageSet)
+UI.button(pageSet, "Bam nut Play / Vao game ngay", function()
+	if tryClickPlayMenu(screenGui) then
+		notify("Da bam nut vao game")
+	else
+		notify("Khong tim thay nut Play/Spawn", true)
+	end
+end)
+UI.button(pageSet, "Rejoin Server hien tai", function()
+	AutoRejoinSys:rejoinSameServer()
+end)
+local autoRejoinStatus = UI.status(pageSet)
 
 UI.section(pageSet, "Menu")
 UI.note(pageSet, "Phim " .. CONFIG.ToggleKey.Name .. " hoac nut D de an/hien menu. Giu va keo nut D de doi vi tri.")
@@ -3046,17 +3082,16 @@ task.spawn(function()
 			else
 				refreshNpcList(false)
 			end
-			if AutoRejoinSys.enabled and not isAlive() then
-				tryClickPlayMenu(screenGui)
-				if AutoRejoinSys.rejoinOnKick then
-					AutoRejoinSys.deadSince = AutoRejoinSys.deadSince or os.clock()
-					if (os.clock() - AutoRejoinSys.deadSince) >= 12 then
-						AutoRejoinSys:rejoinSameServer()
-					end
-				end
-			end
 			espDistanceLoop()
 			BossESP:updateLoop()
+			if AutoRejoinSys.enabled then
+				if not isAlive() then
+					tryClickPlayMenu(screenGui)
+				end
+				autoRejoinStatus.Text = "Trang thai: " .. AutoRejoinSys.status
+			else
+				autoRejoinStatus.Text = "Trang thai: Tat"
+			end
 			if main.Visible then
 				bountyStatus.Text = "Trang thai: " .. BountyFarmSys.status .. (BountyFarmSys.autoSkill and " | Auto chieu: BAT" or "")
 				bossStatus.Text = "Trang thai: " .. BossFarmSys.status .. (BossFarmSys.autoSkill and " | Auto chieu: BAT" or "")
@@ -3064,7 +3099,6 @@ task.spawn(function()
 				npcStatus.Text = "Trang thai: " .. NpcTpSys.status
 				flyStatus.Text = "Trang thai Fly: " .. FlySys.status
 				aimStatus.Text = "Trang thai: " .. aimText()
-				autoLoginStatus.Text = "Trang thai: " .. AutoRejoinSys.status
 				local active = {}
 				if FlySys.enabled then table.insert(active, "Fly: " .. FlySys.status) end
 				if BountyFarmSys.enabled then table.insert(active, "Bounty: " .. BountyFarmSys.status) end
@@ -3072,6 +3106,7 @@ task.spawn(function()
 				if BossFarmSys.enabled then table.insert(active, "Boss: " .. BossFarmSys.status) end
 				if BossFarmSys.autoSkill then table.insert(active, "AutoChieu Boss: BAT") end
 				if AimBot.enabled then table.insert(active, "Aim: " .. aimText()) end
+				if AutoRejoinSys.enabled then table.insert(active, "AutoLogin: " .. AutoRejoinSys.status) end
 				footerText.Text = #active > 0 and table.concat(active, "  |  ") or "San sang"
 			end
 		end)
@@ -3080,7 +3115,6 @@ task.spawn(function()
 end)
 
 screenGui.Destroying:Connect(function()
-	pcall(function() AutoRejoinSys:stop() end)
 	for _, c in ipairs(GlobalConns) do c:Disconnect() end
 	pcall(function() BountyFarmSys:stop(false) end)
 	pcall(function() BossFarmSys:stop(false) end)
@@ -3093,6 +3127,7 @@ screenGui.Destroying:Connect(function()
 	pcall(function() ESP:stop() end)
 	pcall(function() FixLag:stop() end)
 	pcall(function() FullBright:stop() end)
+	pcall(function() AutoRejoinSys:stop() end)
 	pcall(function() NoclipManager._refCount = 0; NoclipManager:_stop() end)
 end)
 
