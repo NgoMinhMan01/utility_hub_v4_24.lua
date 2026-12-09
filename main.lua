@@ -119,6 +119,8 @@ local CONFIG = {
 	BlockKey = Enum.KeyCode.F,
 	LoginClick = {
 		AutoOnStart = true,
+		AutoOnDeath = false,
+		RespawnDelay = 0.7,
 		UseRatio = true,
 		RatioX = 0.5112, -- 523 / 1023 theo tâm ngắm trên ảnh
 		RatioY = 0.6186, -- 292 / 472 theo tâm ngắm trên ảnh
@@ -126,7 +128,7 @@ local CONFIG = {
 		Y = 445,
 		StartupDelay = 1.0,
 		HoldTime = 0.05,
-		RepeatCount = 1,
+		RepeatCount = 2,
 		RepeatInterval = 0.25,
 	},
 	WalkSpeed = { Min = 1, Max = 500, Default = 16 },
@@ -390,8 +392,12 @@ local LoginClickSys = {
 	x = CONFIG.LoginClick.X,
 	y = CONFIG.LoginClick.Y,
 	holdTime = CONFIG.LoginClick.HoldTime,
-	repeatCount = CONFIG.LoginClick.RepeatCount,
+	repeatCount = math.max(1, CONFIG.LoginClick.RepeatCount or 1),
 	repeatInterval = CONFIG.LoginClick.RepeatInterval,
+	autoOnDeath = CONFIG.LoginClick.AutoOnDeath or false,
+	respawnDelay = CONFIG.LoginClick.RespawnDelay or 0.7,
+	deathConn = nil,
+	charConn = nil,
 	lastStatus = "San sang click dang nhap",
 }
 
@@ -409,57 +415,57 @@ end
 local function clickAtScreenPoint(x, y, holdTime)
 	local px = tonumber(x) or CONFIG.LoginClick.X
 	local py = tonumber(y) or CONFIG.LoginClick.Y
-	local hold = math.max(0.01, tonumber(holdTime) or CONFIG.LoginClick.HoldTime)
+	local hold = math.max(0.02, tonumber(holdTime) or CONFIG.LoginClick.HoldTime)
+	local sent = false
 
 	if VirtualInputMgr then
 		local okDown = pcall(function()
-			VirtualInputMgr:SendMouseButtonEvent(px, py, 0, true, game, 1)
+			VirtualInputMgr:SendMouseMoveEvent(px, py, game)
+			VirtualInputMgr:SendMouseButtonEvent(px, py, 0, true, game, 0)
 		end)
 		if okDown then
 			task.wait(hold)
 			pcall(function()
-				VirtualInputMgr:SendMouseButtonEvent(px, py, 0, false, game, 1)
+				VirtualInputMgr:SendMouseButtonEvent(px, py, 0, false, game, 0)
 			end)
-			return true
+			sent = true
 		end
 	end
 
+	if type(mousemoveabs) == "function" then
+		pcall(mousemoveabs, px, py)
+	end
 	if type(mouse1press) == "function" and type(mouse1release) == "function" then
-		if type(mousemoveabs) == "function" then
-			pcall(mousemoveabs, px, py)
-		end
 		local ok = pcall(function()
 			mouse1press()
 			task.wait(hold)
 			mouse1release()
 		end)
-		if ok then return true end
+		if ok then sent = true end
+	elseif type(mouse1click) == "function" then
+		local ok = pcall(function()
+			mouse1click()
+		end)
+		if ok then sent = true end
 	end
 
-	if type(mouse1click) == "function" then
-		if type(mousemoveabs) == "function" then
-			pcall(mousemoveabs, px, py)
-		end
-		local ok = pcall(mouse1click)
-		if ok then return true end
-	end
-
-	return false
+	return sent
 end
 
-function LoginClickSys:runOnce()
+function LoginClickSys:runOnce(reasonTag)
 	local count = math.max(1, math.floor(tonumber(self.repeatCount) or 1))
 	local interval = math.max(0.05, tonumber(self.repeatInterval) or 0.25)
 	local anyOk = false
+	local prefix = (reasonTag and reasonTag ~= "") and (reasonTag .. " - ") or ""
 
 	for i = 1, count do
 		local px, py = resolveLoginPoint(self)
 		local ok = clickAtScreenPoint(px, py, self.holdTime)
 		if ok then
 			anyOk = true
-			self.lastStatus = string.format("Da click tai (%d, %d) [%d/%d]", px, py, i, count)
+			self.lastStatus = string.format("%sDa click tai (%d, %d) [%d/%d]", prefix, px, py, i, count)
 		else
-			self.lastStatus = string.format("Khong ho tro click tai (%d, %d)", px, py)
+			self.lastStatus = string.format("%sKhong ho tro click tai (%d, %d)", prefix, px, py)
 		end
 		if i < count then
 			task.wait(interval)
@@ -467,6 +473,57 @@ function LoginClickSys:runOnce()
 	end
 
 	return anyOk
+end
+
+local function hookDeathForLogin(char)
+	if LoginClickSys.deathConn then
+		pcall(function() LoginClickSys.deathConn:Disconnect() end)
+		LoginClickSys.deathConn = nil
+	end
+	if not char or not LoginClickSys.autoOnDeath then return end
+	local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+	if not hum or not LoginClickSys.autoOnDeath then return end
+	LoginClickSys.deathConn = hum.Died:Connect(function()
+		if not LoginClickSys.autoOnDeath then return end
+		LoginClickSys.lastStatus = "Nhan vat da chet - cho vao lai game..."
+		task.delay(LoginClickSys.respawnDelay, function()
+			if LoginClickSys.autoOnDeath then
+				LoginClickSys:runOnce("Auto sau chet")
+			end
+		end)
+	end)
+end
+
+function LoginClickSys:setAutoOnDeath(enabled, silent)
+	self.autoOnDeath = not not enabled
+	if self.deathConn then
+		pcall(function() self.deathConn:Disconnect() end)
+		self.deathConn = nil
+	end
+	if self.charConn then
+		pcall(function() self.charConn:Disconnect() end)
+		self.charConn = nil
+	end
+
+	if self.autoOnDeath then
+		self.lastStatus = "Auto dang nhap khi chet: BAT"
+		if getCharacter() then
+			task.spawn(hookDeathForLogin, getCharacter())
+		end
+		self.charConn = LocalPlayer.CharacterAdded:Connect(function(char)
+			if not self.autoOnDeath then return end
+			task.spawn(hookDeathForLogin, char)
+			task.delay(self.respawnDelay, function()
+				if self.autoOnDeath then
+					self:runOnce("Auto hoi sinh")
+				end
+			end)
+		end)
+		if not silent then notify("Auto dang nhap khi chet: BAT") end
+	else
+		self.lastStatus = "Auto dang nhap khi chet: TAT"
+		if not silent then notify("Auto dang nhap khi chet: TAT") end
+	end
 end
 
 -- ============================================================
@@ -2870,8 +2927,11 @@ local setMenuVisible
 local pageSet = newTab("S", "Cai dat")
 UI.section(pageSet, "Dang nhap")
 UI.note(pageSet, string.format("Ty le tam ngam: rx=%.4f, ry=%.4f (tu quy doi theo ViewportSize).", CONFIG.LoginClick.RatioX, CONFIG.LoginClick.RatioY))
+UI.toggle(pageSet, "Auto dang nhap khi chet", LoginClickSys.autoOnDeath, function(on)
+	LoginClickSys:setAutoOnDeath(on)
+end)
 UI.button(pageSet, "Click dang nhap ngay (theo tam ngam)", function()
-	local ok = LoginClickSys:runOnce()
+	local ok = LoginClickSys:runOnce("Thu cong")
 	notify(LoginClickSys.lastStatus, not ok)
 end, THEME.Accent)
 local loginStatus = UI.status(pageSet)
@@ -3012,6 +3072,7 @@ task.spawn(function()
 end)
 
 screenGui.Destroying:Connect(function()
+	pcall(function() LoginClickSys:setAutoOnDeath(false, true) end)
 	for _, c in ipairs(GlobalConns) do c:Disconnect() end
 	pcall(function() BountyFarmSys:stop(false) end)
 	pcall(function() BossFarmSys:stop(false) end)
@@ -3035,7 +3096,7 @@ task.defer(function()
 		if CONFIG.LoginClick.StartupDelay and CONFIG.LoginClick.StartupDelay > 0 then
 			task.wait(CONFIG.LoginClick.StartupDelay)
 		end
-		pcall(function() LoginClickSys:runOnce() end)
+		pcall(function() LoginClickSys:runOnce("Khoi dong") end)
 	end
 	pcall(function() BountyFarmSys:scanPlayers() end)
 	pcall(function() BossFarmSys:scanBosses(true) end)
