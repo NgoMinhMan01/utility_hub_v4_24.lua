@@ -2,7 +2,7 @@ local TeleportService = game:GetService("TeleportService")
 local GuiService = game:GetService("GuiService")
 
 -- ============================================================
--- 1. TỰ ĐỘNG ĐĂNG NHẬP / VÀO LẠI GAME KHI CHẾT
+-- TỰ ĐỘNG ĐĂNG NHẬP / VÀO LẠI GAME KHI CHẾT
 -- ============================================================
 local PLAY_KEYWORDS = {
 	"play", "spawn", "enter", "join", "start", "deploy", "respawn", "continue",
@@ -72,7 +72,10 @@ local function restoreAfterRespawn(ignoreGui)
 		pcall(function()
 			FlySys:captureBaseAltitude()
 			local h = getHumanoid()
-			if h then h.PlatformStand = true; h.AutoRotate = false end
+			if h then
+				h.PlatformStand = true
+				h.AutoRotate = false
+			end
 		end)
 	end
 	if BossFarmSys and BossFarmSys.enabled then
@@ -143,7 +146,7 @@ function AutoRejoinSys:stop()
 end
 
 -- ============================================================
--- 2. SỬA LỖI QUÉT & TELE NPC CHỨC NĂNG
+-- QUÉT & TELEPORT NPC CHỨC NĂNG
 -- ============================================================
 local NpcTpSys = {
 	pool = {},
