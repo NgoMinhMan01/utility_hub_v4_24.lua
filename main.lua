@@ -5,6 +5,7 @@ local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local Lighting = game:GetService("Lighting")
 local MaterialService = game:GetService("MaterialService")
+local GuiService = game:GetService("GuiService")
 
 local VirtualInputMgr = nil
 pcall(function()
@@ -117,18 +118,6 @@ local CONFIG = {
 	GuiName = "UtilityMenuGui",
 	ToggleKey = Enum.KeyCode.RightShift,
 	BlockKey = Enum.KeyCode.F,
-	LoginClick = {
-		AutoOnStart = true,
-		UseRatio = true,
-		RatioX = 0.5112, -- 523 / 1023 theo tâm ngắm trên ảnh
-		RatioY = 0.6186, -- 292 / 472 theo tâm ngắm trên ảnh
-		X = 654,
-		Y = 445,
-		StartupDelay = 1.0,
-		HoldTime = 0.05,
-		RepeatCount = 1,
-		RepeatInterval = 0.25,
-	},
 	WalkSpeed = { Min = 1, Max = 500, Default = 16 },
 	Jump = { Min = 1, Max = 500, Default = 50 },
 	Fly = {
@@ -154,6 +143,25 @@ local CONFIG = {
 		"rayleigh", "rebirth", "kuma", "momonosuke", "momo", "awaken", "awakening",
 		"brulee", "brûlée", "mirror", "gatz", "ranked", "colosseum",
 		"soru", "fusion", "darkxquake", "dark x quake", "darkquake", "dark", "quake",
+	},
+	AutoLoginRespawn = {
+		AutoLoginOnStart = true,
+		RestoreAfterRespawn = true,
+		PlayKeywords = {
+			"chơi", "choi", "play", "start", "enter", "vào game", "vao game",
+			"join", "spawn", "deploy", "continue", "tiếp tục", "tiep tuc",
+		},
+		UseRatio = true,
+		RatioX = 0.5112,
+		RatioY = 0.6186,
+		X = 654,
+		Y = 445,
+		StartupDelay = 1.0,
+		RespawnClickDelay = 0.6,
+		RestoreDelay = 0.9,
+		HoldTime = 0.05,
+		RepeatCount = 1,
+		RepeatInterval = 0.25,
 	},
 	Combat = {
 		Distance = 6,
@@ -381,21 +389,153 @@ local function notify(message, isError)
 end
 
 -- ============================================================
--- AUTO CLICK ĐĂNG NHẬP (THEO TÂM NGẮM ẢNH: rx=0.5112, ry=0.6186)
+-- AUTO LOGIN / RESPAWN & RESTORE SYSTEM
 -- ============================================================
-local LoginClickSys = {
-	useRatio = CONFIG.LoginClick.UseRatio,
-	ratioX = CONFIG.LoginClick.RatioX,
-	ratioY = CONFIG.LoginClick.RatioY,
-	x = CONFIG.LoginClick.X,
-	y = CONFIG.LoginClick.Y,
-	holdTime = CONFIG.LoginClick.HoldTime,
-	repeatCount = CONFIG.LoginClick.RepeatCount,
-	repeatInterval = CONFIG.LoginClick.RepeatInterval,
-	lastStatus = "San sang click dang nhap",
+local FlySys
+local BountyFarmSys
+local BossFarmSys
+local SpeedWalk
+local HighJump
+local NoclipManager
+
+local uiToggleRefs = {
+	fly = nil,
+	bounty = nil,
+	bountyAutoSkill = nil,
+	boss = nil,
+	bossAutoSkill = nil,
+	speedWalk = nil,
+	highJump = nil,
+	noclip = nil,
 }
 
-local function resolveLoginPoint(self)
+local AutoLoginRespawnSys = {
+	autoLoginOnStart = CONFIG.AutoLoginRespawn.AutoLoginOnStart,
+	restoreAfterRespawn = CONFIG.AutoLoginRespawn.RestoreAfterRespawn,
+	playKeywords = CONFIG.AutoLoginRespawn.PlayKeywords,
+	useRatio = CONFIG.AutoLoginRespawn.UseRatio,
+	ratioX = CONFIG.AutoLoginRespawn.RatioX,
+	ratioY = CONFIG.AutoLoginRespawn.RatioY,
+	x = CONFIG.AutoLoginRespawn.X,
+	y = CONFIG.AutoLoginRespawn.Y,
+	holdTime = CONFIG.AutoLoginRespawn.HoldTime,
+	repeatCount = CONFIG.AutoLoginRespawn.RepeatCount,
+	repeatInterval = CONFIG.AutoLoginRespawn.RepeatInterval,
+	respawnClickDelay = CONFIG.AutoLoginRespawn.RespawnClickDelay,
+	restoreDelay = CONFIG.AutoLoginRespawn.RestoreDelay,
+	snapshot = {
+		fly = false,
+		bounty = false,
+		bountyAutoSkill = false,
+		boss = false,
+		bossAutoSkill = false,
+		speedWalk = false,
+		highJump = false,
+		noclip = false,
+	},
+	respawnGen = 0,
+	lastStatus = "San sang",
+	_conns = {},
+	_humConn = nil,
+}
+
+local function isOwnHubGui(inst)
+	local cur = inst
+	while cur do
+		if cur.Name == CONFIG.GuiName then
+			return true
+		end
+		cur = cur.Parent
+	end
+	return false
+end
+
+local function isGuiActuallyVisible(guiObj)
+	if not guiObj or not guiObj.Parent then return false end
+	if guiObj.AbsoluteSize.X < 4 or guiObj.AbsoluteSize.Y < 4 then return false end
+	local cur = guiObj
+	while cur do
+		if cur:IsA("ScreenGui") then
+			if not cur.Enabled then return false end
+		elseif cur:IsA("GuiObject") then
+			if not cur.Visible then return false end
+		end
+		cur = cur.Parent
+	end
+	return true
+end
+
+local function matchesPlayKeyword(str, keywords)
+	local lower = string.lower(tostring(str or ""))
+	lower = lower:gsub("^%s+", ""):gsub("%s+$", "")
+	if lower == "" then return false end
+	for _, kw in ipairs(keywords or CONFIG.AutoLoginRespawn.PlayKeywords) do
+		local k = string.lower(tostring(kw or ""))
+		if k ~= "" and lower:find(k, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function findPlayButtonCenter(keywords)
+	local targets = getGuiTargets()
+	local bestBtn, bestScore = nil, -1
+
+	for _, root in ipairs(targets) do
+		for _, d in ipairs(root:GetDescendants()) do
+			if not isOwnHubGui(d) and (d:IsA("TextButton") or d:IsA("ImageButton") or d:IsA("TextLabel")) and isGuiActuallyVisible(d) then
+				local score = 0
+				local matched = false
+
+				if d:IsA("TextButton") or d:IsA("TextLabel") then
+					if matchesPlayKeyword(d.Text, keywords) then
+						matched = true
+						score += 10
+					end
+				end
+				if matchesPlayKeyword(d.Name, keywords) then
+					matched = true
+					score += 6
+				end
+
+				if not matched then
+					for _, child in ipairs(d:GetDescendants()) do
+						if (child:IsA("TextLabel") or child:IsA("TextButton")) and matchesPlayKeyword(child.Text, keywords) then
+							matched = true
+							score += 8
+							break
+						end
+					end
+				end
+
+				if matched then
+					local targetGui = d:IsA("GuiButton") and d or d:FindFirstAncestorOfClass("GuiButton")
+					if targetGui and isGuiActuallyVisible(targetGui) then
+						if targetGui:IsA("GuiButton") then score += 4 end
+						if score > bestScore then
+							bestScore = score
+							bestBtn = targetGui
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if bestBtn then
+		local absPos = bestBtn.AbsolutePosition
+		local absSize = bestBtn.AbsoluteSize
+		local inset = GuiService:GetGuiInset()
+		local cx = math.floor(absPos.X + absSize.X * 0.5 + inset.X + 0.5)
+		local cy = math.floor(absPos.Y + absSize.Y * 0.5 + inset.Y + 0.5)
+		return cx, cy, bestBtn
+	end
+
+	return nil, nil, nil
+end
+
+local function resolveFallbackPoint(self)
 	if self.useRatio then
 		local cam = workspace.CurrentCamera
 		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
@@ -403,14 +543,11 @@ local function resolveLoginPoint(self)
 		local py = math.floor(vp.Y * (tonumber(self.ratioY) or 0.6186) + 0.5)
 		return px, py
 	end
-	return tonumber(self.x) or CONFIG.LoginClick.X, tonumber(self.y) or CONFIG.LoginClick.Y
+	return tonumber(self.x) or CONFIG.AutoLoginRespawn.X, tonumber(self.y) or CONFIG.AutoLoginRespawn.Y
 end
 
-local function clickAtScreenPoint(x, y, holdTime)
-	local px = tonumber(x) or CONFIG.LoginClick.X
-	local py = tonumber(y) or CONFIG.LoginClick.Y
-	local hold = math.max(0.01, tonumber(holdTime) or CONFIG.LoginClick.HoldTime)
-
+local function fireMouseClickAt(px, py, holdTime)
+	local hold = math.max(0.01, tonumber(holdTime) or CONFIG.AutoLoginRespawn.HoldTime)
 	if VirtualInputMgr then
 		local okDown = pcall(function()
 			VirtualInputMgr:SendMouseButtonEvent(px, py, 0, true, game, 1)
@@ -440,27 +577,65 @@ local function clickAtScreenPoint(x, y, holdTime)
 		if type(mousemoveabs) == "function" then
 			pcall(mousemoveabs, px, py)
 		end
-		local ok = pcall(mouse1click)
+		local ok = pcall(function()
+			mouse1click()
+		end)
 		if ok then return true end
 	end
 
 	return false
 end
 
-function LoginClickSys:runOnce()
+function AutoLoginRespawnSys:captureActiveStates()
+	self.snapshot = {
+		fly = not not (FlySys and FlySys.enabled),
+		bounty = not not (BountyFarmSys and BountyFarmSys.enabled),
+		bountyAutoSkill = not not (BountyFarmSys and BountyFarmSys.autoSkill),
+		boss = not not (BossFarmSys and BossFarmSys.enabled),
+		bossAutoSkill = not not (BossFarmSys and BossFarmSys.autoSkill),
+		speedWalk = not not (SpeedWalk and SpeedWalk.enabled),
+		highJump = not not (HighJump and HighJump.enabled),
+		noclip = not not (NoclipManager and NoclipManager._active and NoclipManager._refCount > 0),
+	}
+end
+
+local function syncUiToggle(key, state)
+	local ref = uiToggleRefs[key]
+	if ref and type(ref.set) == "function" then
+		pcall(function() ref.set(not not state) end)
+	end
+end
+
+function AutoLoginRespawnSys:clickEnterGame(reasonLabel)
 	local count = math.max(1, math.floor(tonumber(self.repeatCount) or 1))
 	local interval = math.max(0.05, tonumber(self.repeatInterval) or 0.25)
 	local anyOk = false
+	local tag = reasonLabel and (" (" .. reasonLabel .. ")") or ""
 
 	for i = 1, count do
-		local px, py = resolveLoginPoint(self)
-		local ok = clickAtScreenPoint(px, py, self.holdTime)
+		local kwX, kwY, foundBtn = findPlayButtonCenter(self.playKeywords)
+		local px, py, modeStr
+		if kwX and kwY then
+			px, py = kwX, kwY
+			modeStr = "Nut [" .. tostring(foundBtn and foundBtn.Name or "Play") .. "]"
+		else
+			px, py = resolveFallbackPoint(self)
+			modeStr = "Toa do"
+		end
+
+		local ok = fireMouseClickAt(px, py, self.holdTime)
+		if foundBtn and typeof(foundBtn.Activate) == "function" then
+			pcall(function() foundBtn:Activate() end)
+			ok = true
+		end
+
 		if ok then
 			anyOk = true
-			self.lastStatus = string.format("Da click tai (%d, %d) [%d/%d]", px, py, i, count)
+			self.lastStatus = string.format("Da bam %s tai (%d, %d) [%d/%d]%s", modeStr, px, py, i, count, tag)
 		else
-			self.lastStatus = string.format("Khong ho tro click tai (%d, %d)", px, py)
+			self.lastStatus = string.format("Khong bam duoc tai (%d, %d)%s", px, py, tag)
 		end
+
 		if i < count then
 			task.wait(interval)
 		end
@@ -469,10 +644,142 @@ function LoginClickSys:runOnce()
 	return anyOk
 end
 
+function AutoLoginRespawnSys:restoreSavedStates(gen)
+	if gen and gen ~= self.respawnGen then return end
+	local s = self.snapshot
+	if not s then return end
+
+	if s.speedWalk and SpeedWalk then
+		pcall(function() SpeedWalk:start() end)
+		syncUiToggle("speedWalk", true)
+	end
+	if s.highJump and HighJump then
+		pcall(function() HighJump:start() end)
+		syncUiToggle("highJump", true)
+	end
+	if s.noclip and NoclipManager then
+		pcall(function() NoclipManager:acquire() end)
+		syncUiToggle("noclip", true)
+	end
+	if s.fly and FlySys then
+		pcall(function() FlySys:start() end)
+		syncUiToggle("fly", true)
+	end
+
+	if s.boss and BossFarmSys then
+		if BountyFarmSys and BountyFarmSys.enabled then
+			pcall(function() BountyFarmSys:stop(true) end)
+			syncUiToggle("bounty", false)
+		end
+		pcall(function() BossFarmSys:start() end)
+		syncUiToggle("boss", true)
+		if s.bossAutoSkill then
+			pcall(function() BossFarmSys:setAutoSkill(true) end)
+			syncUiToggle("bossAutoSkill", true)
+		end
+	elseif s.bounty and BountyFarmSys then
+		if BossFarmSys and BossFarmSys.enabled then
+			pcall(function() BossFarmSys:stop(true) end)
+			syncUiToggle("boss", false)
+		end
+		pcall(function() BountyFarmSys:start() end)
+		syncUiToggle("bounty", true)
+		if s.bountyAutoSkill then
+			pcall(function() BountyFarmSys:setAutoSkill(true) end)
+			syncUiToggle("bountyAutoSkill", true)
+		end
+	else
+		if s.bountyAutoSkill and BountyFarmSys then
+			pcall(function() BountyFarmSys:setAutoSkill(true) end)
+			syncUiToggle("bountyAutoSkill", true)
+		end
+		if s.bossAutoSkill and BossFarmSys then
+			pcall(function() BossFarmSys:setAutoSkill(true) end)
+			syncUiToggle("bossAutoSkill", true)
+		end
+	end
+
+	local restoredNames = {}
+	if s.fly then table.insert(restoredNames, "Fly") end
+	if s.boss then table.insert(restoredNames, "BossFarm") end
+	if s.bounty then table.insert(restoredNames, "BountyFarm") end
+	if #restoredNames > 0 then
+		self.lastStatus = "Da khoi phuc: " .. table.concat(restoredNames, ", ")
+		notify("Da khoi phuc sau hoi sinh: " .. table.concat(restoredNames, ", "))
+	end
+end
+
+function AutoLoginRespawnSys:_onCharacterSpawned(char, gen)
+	if not char then return end
+	if self.restoreAfterRespawn then
+		if self.respawnClickDelay and self.respawnClickDelay > 0 then
+			task.wait(self.respawnClickDelay)
+		end
+		if gen ~= self.respawnGen then return end
+		pcall(function() self:clickEnterGame("Respawn") end)
+
+		if self.restoreDelay and self.restoreDelay > 0 then
+			task.wait(self.restoreDelay)
+		end
+		if gen ~= self.respawnGen then return end
+		self:restoreSavedStates(gen)
+	end
+end
+
+function AutoLoginRespawnSys:_hookHumanoidDeath(hum)
+	if self._humConn then
+		pcall(function() self._humConn:Disconnect() end)
+		self._humConn = nil
+	end
+	if not hum then return end
+	self._humConn = hum.Died:Connect(function()
+		self:captureActiveStates()
+		self.lastStatus = "Nhan vat da chet - Cho hoi sinh & khoi phuc..."
+	end)
+end
+
+function AutoLoginRespawnSys:start()
+	self:stop()
+	self:captureActiveStates()
+
+	local curChar = getCharacter()
+	if curChar then
+		self:_hookHumanoidDeath(curChar:FindFirstChildOfClass("Humanoid"))
+	end
+
+	table.insert(self._conns, LocalPlayer.CharacterAdded:Connect(function(char)
+		self.respawnGen += 1
+		local gen = self.respawnGen
+		task.spawn(function()
+			local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 8)
+			if gen == self.respawnGen then
+				self:_hookHumanoidDeath(hum)
+			end
+			self:_onCharacterSpawned(char, gen)
+		end)
+	end))
+
+	table.insert(self._conns, LocalPlayer.CharacterRemoving:Connect(function()
+		self:captureActiveStates()
+	end))
+end
+
+function AutoLoginRespawnSys:stop()
+	self.respawnGen += 1
+	if self._humConn then
+		pcall(function() self._humConn:Disconnect() end)
+		self._humConn = nil
+	end
+	for _, c in ipairs(self._conns) do
+		pcall(function() c:Disconnect() end)
+	end
+	self._conns = {}
+end
+
 -- ============================================================
 -- NOCLIP, FIX LAG, FULL BRIGHT, SPEED, JUMP, FLY
 -- ============================================================
-local NoclipManager = { _refCount = 0, _active = false, _saved = {}, _parts = {}, _conns = {}, _charConn = nil }
+NoclipManager = { _refCount = 0, _active = false, _saved = {}, _parts = {}, _conns = {}, _charConn = nil }
 function NoclipManager:_track(part)
 	if not part:IsA("BasePart") or self._saved[part] then return end
 	self._saved[part] = { collide = part.CanCollide, massless = part.Massless }
@@ -737,7 +1044,7 @@ function FullBright:stop()
 	end
 end
 
-local SpeedWalk = { enabled = false, value = CONFIG.WalkSpeed.Default, original = nil, conns = {}, propConn = nil }
+SpeedWalk = { enabled = false, value = CONFIG.WalkSpeed.Default, original = nil, conns = {}, propConn = nil }
 local function speedHook(hum)
 	if SpeedWalk.propConn then SpeedWalk.propConn:Disconnect(); SpeedWalk.propConn = nil end
 	if not hum then return end
@@ -776,7 +1083,7 @@ function SpeedWalk:set(v)
 	end
 end
 
-local HighJump = { enabled = false, value = CONFIG.Jump.Default, mode = "JumpPower", original = nil, conn = nil, propConns = {} }
+HighJump = { enabled = false, value = CONFIG.Jump.Default, mode = "JumpPower", original = nil, conn = nil, propConns = {} }
 local function detectJumpMode(h)
 	if not h then return "JumpPower" end
 	return h.UseJumpPower and "JumpPower" or "JumpHeight"
@@ -835,10 +1142,7 @@ function HighJump:set(v)
 	if self.enabled then applyJump() end
 end
 
-local BossFarmSys
-local BountyFarmSys
-
-local FlySys = {
+FlySys = {
 	enabled = false,
 	speed = CONFIG.Fly.SpeedDefault,
 	altitudeOffset = CONFIG.Fly.HeightDefault,
@@ -2732,16 +3036,21 @@ local pageBounty = newTab("B", "Bounty")
 UI.section(pageBounty, "Chon Nhan Vat De Farm")
 bountyListUiRef = UI.playerSelectorList(pageBounty, function(plr) BountyFarmSys:selectPlayer(plr) end)
 UI.button(pageBounty, "Lam moi danh sach nguoi choi", function() BountyFarmSys:scanPlayers() end)
-UI.toggle(pageBounty, "Farm Bounty", false, function(on)
+uiToggleRefs.bounty = UI.toggle(pageBounty, "Farm Bounty", false, function(on)
 	if on then
-		if BossFarmSys.enabled then BossFarmSys:stop(true) end
+		if BossFarmSys.enabled then
+			BossFarmSys:stop(true)
+			syncUiToggle("boss", false)
+		end
 		BountyFarmSys:start()
 	else
 		BountyFarmSys:stop(true)
 	end
+	AutoLoginRespawnSys:captureActiveStates()
 end)
-UI.toggle(pageBounty, "Tu dong dung chieu (Bounty)", false, function(on)
+uiToggleRefs.bountyAutoSkill = UI.toggle(pageBounty, "Tu dong dung chieu (Bounty)", false, function(on)
 	BountyFarmSys:setAutoSkill(on)
+	AutoLoginRespawnSys:captureActiveStates()
 end)
 UI.slider(pageBounty, "Khoang cach sau lung (m)", 1, CONFIG.Combat.DistanceMax, BountyFarmSys.distance, function(v) BountyFarmSys.distance = v end)
 UI.slider(pageBounty, "Goc do cao tu tren xuong (deg)", -85, 85, BountyFarmSys.elevAngle, function(v) BountyFarmSys.elevAngle = v end)
@@ -2769,16 +3078,21 @@ bossModeBtnRef = UI.button(pageBoss, "Che do Boss: Gan nhat", function()
 	refreshBossModeUi()
 	refreshBossList(false)
 end)
-UI.toggle(pageBoss, "Farm Boss", false, function(on)
+uiToggleRefs.boss = UI.toggle(pageBoss, "Farm Boss", false, function(on)
 	if on then
-		if BountyFarmSys.enabled then BountyFarmSys:stop(true) end
+		if BountyFarmSys.enabled then
+			BountyFarmSys:stop(true)
+			syncUiToggle("bounty", false)
+		end
 		BossFarmSys:start()
 	else
 		BossFarmSys:stop(true)
 	end
+	AutoLoginRespawnSys:captureActiveStates()
 end)
-UI.toggle(pageBoss, "Tu dong dung chieu (Boss)", false, function(on)
+uiToggleRefs.bossAutoSkill = UI.toggle(pageBoss, "Tu dong dung chieu (Boss)", false, function(on)
 	BossFarmSys:setAutoSkill(on)
+	AutoLoginRespawnSys:captureActiveStates()
 end)
 UI.slider(pageBoss, "Khoang cach so voi Boss (m)", 1, CONFIG.Combat.BossDistanceMax, BossFarmSys.distance, function(v) BossFarmSys.distance = v end)
 UI.slider(pageBoss, "Goc do cao tu tren xuong (deg)", -85, 85, BossFarmSys.elevAngle, function(v) BossFarmSys.elevAngle = v end)
@@ -2805,26 +3119,30 @@ local npcStatus = UI.status(pageNpc)
 
 local pageMove = newTab("M", "Di chuyen")
 UI.section(pageMove, "Bay tren khong trung (Fly)")
-UI.toggle(pageMove, "Fly", false, function(on)
+uiToggleRefs.fly = UI.toggle(pageMove, "Fly", false, function(on)
 	if on then FlySys:start() else FlySys:stop() end
+	AutoLoginRespawnSys:captureActiveStates()
 end)
 UI.slider(pageMove, "Toc do Fly", CONFIG.Fly.SpeedMin, CONFIG.Fly.SpeedMax, FlySys.speed, function(v) FlySys.speed = v end)
 UI.slider(pageMove, "Do cao Fly (m)", CONFIG.Fly.HeightMin, CONFIG.Fly.HeightMax, FlySys.altitudeOffset, function(v) FlySys:setHeightOffset(v) end)
 UI.note(pageMove, "Dung nut dieu khien that cua game (WASD / mui ten / can dieu khien); giu Space/E de bay len, Ctrl/Q de ha do cao.")
 local flyStatus = UI.status(pageMove)
 UI.section(pageMove, "Toc do")
-UI.toggle(pageMove, "Speed Walk", false, function(on)
+uiToggleRefs.speedWalk = UI.toggle(pageMove, "Speed Walk", false, function(on)
 	if on then SpeedWalk:start() else SpeedWalk:stop() end
+	AutoLoginRespawnSys:captureActiveStates()
 end)
 UI.slider(pageMove, "WalkSpeed", CONFIG.WalkSpeed.Min, CONFIG.WalkSpeed.Max, CONFIG.WalkSpeed.Default, function(v) SpeedWalk:set(v) end)
 UI.section(pageMove, "Nhay")
-UI.toggle(pageMove, "High Jump", false, function(on)
+uiToggleRefs.highJump = UI.toggle(pageMove, "High Jump", false, function(on)
 	if on then HighJump:start() else HighJump:stop() end
+	AutoLoginRespawnSys:captureActiveStates()
 end)
 UI.slider(pageMove, "Jump", CONFIG.Jump.Min, CONFIG.Jump.Max, CONFIG.Jump.Default, function(v) HighJump:set(v) end)
 UI.section(pageMove, "Khac")
-UI.toggle(pageMove, "Noclip", false, function(on)
+uiToggleRefs.noclip = UI.toggle(pageMove, "Noclip", false, function(on)
 	if on then NoclipManager:acquire() else NoclipManager:release() end
+	AutoLoginRespawnSys:captureActiveStates()
 end)
 
 local pageAim = newTab("A", "AimBot")
@@ -2868,14 +3186,22 @@ end)
 
 local setMenuVisible
 local pageSet = newTab("S", "Cai dat")
-UI.section(pageSet, "Dang nhap")
-UI.note(pageSet, string.format("Ty le tam ngam: rx=%.4f, ry=%.4f (tu quy doi theo ViewportSize).", CONFIG.LoginClick.RatioX, CONFIG.LoginClick.RatioY))
-UI.button(pageSet, "Click dang nhap ngay (theo tam ngam)", function()
-	local ok = LoginClickSys:runOnce()
-	notify(LoginClickSys.lastStatus, not ok)
+UI.section(pageSet, "Auto Login & Respawn")
+UI.toggle(pageSet, "Tu dong bam vao game khi khoi dong", AutoLoginRespawnSys.autoLoginOnStart, function(on)
+	AutoLoginRespawnSys.autoLoginOnStart = on
+end)
+UI.toggle(pageSet, "Tu khoi phuc sau hoi sinh (restoreAfterRespawn)", AutoLoginRespawnSys.restoreAfterRespawn, function(on)
+	AutoLoginRespawnSys.restoreAfterRespawn = on
+end)
+UI.button(pageSet, "Bam vao game ngay (PlayKeywords / Toa do)", function()
+	local ok = AutoLoginRespawnSys:clickEnterGame("Thu cong")
+	notify(AutoLoginRespawnSys.lastStatus, not ok)
 end, THEME.Accent)
-local loginStatus = UI.status(pageSet)
-loginStatus.Text = "Trang thai: " .. LoginClickSys.lastStatus
+UI.button(pageSet, "Khoi phuc trang thai da luu ngay", function()
+	AutoLoginRespawnSys:restoreSavedStates(AutoLoginRespawnSys.respawnGen)
+end)
+local autoLoginStatus = UI.status(pageSet)
+autoLoginStatus.Text = "Trang thai: " .. AutoLoginRespawnSys.lastStatus
 
 UI.section(pageSet, "Menu")
 UI.note(pageSet, "Phim " .. CONFIG.ToggleKey.Name .. " hoac nut D de an/hien menu. Giu va keo nut D de doi vi tri.")
@@ -2996,7 +3322,7 @@ task.spawn(function()
 				npcStatus.Text = "Trang thai: " .. NpcTpSys.status
 				flyStatus.Text = "Trang thai Fly: " .. FlySys.status
 				aimStatus.Text = "Trang thai: " .. aimText()
-				loginStatus.Text = "Trang thai: " .. LoginClickSys.lastStatus
+				autoLoginStatus.Text = "Trang thai: " .. AutoLoginRespawnSys.lastStatus
 				local active = {}
 				if FlySys.enabled then table.insert(active, "Fly: " .. FlySys.status) end
 				if BountyFarmSys.enabled then table.insert(active, "Bounty: " .. BountyFarmSys.status) end
@@ -3013,6 +3339,7 @@ end)
 
 screenGui.Destroying:Connect(function()
 	for _, c in ipairs(GlobalConns) do c:Disconnect() end
+	pcall(function() AutoLoginRespawnSys:stop() end)
 	pcall(function() BountyFarmSys:stop(false) end)
 	pcall(function() BossFarmSys:stop(false) end)
 	pcall(function() BossDmgSys:stop() end)
@@ -3030,12 +3357,13 @@ end)
 if Tabs.list[1] then selectTab(Tabs.list[1]) end
 setMenuVisible(true)
 BossDmgSys:start()
+AutoLoginRespawnSys:start()
 task.defer(function()
-	if CONFIG.LoginClick.AutoOnStart then
-		if CONFIG.LoginClick.StartupDelay and CONFIG.LoginClick.StartupDelay > 0 then
-			task.wait(CONFIG.LoginClick.StartupDelay)
+	if AutoLoginRespawnSys.autoLoginOnStart then
+		if CONFIG.AutoLoginRespawn.StartupDelay and CONFIG.AutoLoginRespawn.StartupDelay > 0 then
+			task.wait(CONFIG.AutoLoginRespawn.StartupDelay)
 		end
-		pcall(function() LoginClickSys:runOnce() end)
+		pcall(function() AutoLoginRespawnSys:clickEnterGame("Khoi dong") end)
 	end
 	pcall(function() BountyFarmSys:scanPlayers() end)
 	pcall(function() BossFarmSys:scanBosses(true) end)
